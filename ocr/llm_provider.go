@@ -40,8 +40,17 @@ type LLMProvider struct {
 	temperature *float64
 	ollamaTopK  *int
 
-	loopRepeatPenalty float64
+	loopRepeatPenalty   float64
+	ollamaContextLength int
 }
+
+// blankPageMarker is what an OCR prompt can tell the model to answer for a page
+// without text. Asked to output nothing, vision models tend to invent text.
+const blankPageMarker = "[EMPTY]"
+
+// maxRepeatedLines is how often the output may end on the same line before it
+// counts as a looping model.
+const maxRepeatedLines = 100
 
 // WithPrompt returns a shallow copy of the provider with a different prompt.
 // This enables per-document prompt rendering without mutating shared state.
@@ -101,8 +110,60 @@ func newLLMProvider(config Config) (*LLMProvider, error) {
 		temperature: config.VisionLLMTemperature,
 		ollamaTopK:  config.OllamaOcrTopK,
 
-		loopRepeatPenalty: config.OllamaOcrLoopRepeatPenalty,
+		loopRepeatPenalty:   config.OllamaOcrLoopRepeatPenalty,
+		ollamaContextLength: config.OllamaContextLength,
 	}, nil
+}
+
+func cleanVisionText(content string) string {
+	text := textsanitize.StripReasoning(content)
+	// Some vision models wrap their whole answer in a ```markdown … ``` fence;
+	// strip it so the recognized text isn't polluted with model scaffolding.
+	return textsanitize.StripCodeFences(text)
+}
+
+// runawayReason says why text looks like a model that never finished the page,
+// or returns "" when it looks complete. Hitting a configured
+// VISION_LLM_MAX_TOKENS is reported through OcrLimitHit instead.
+func (p *LLMProvider) runawayReason(choice *llms.ContentChoice, text string) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	if n := trailingLineRun(text); n > maxRepeatedLines {
+		return fmt.Sprintf("it ends on the same line %d times in a row", n)
+	}
+	if p.maxTokens <= 0 && choice.StopReason == "length" {
+		return "it was cut off at the model's length limit"
+	}
+	// langchaingo drops Ollama's done_reason. Ollama stops once prompt and
+	// output together fill the context.
+	if strings.ToLower(p.provider) == "ollama" && p.ollamaContextLength > 0 {
+		if total, ok := choice.GenerationInfo["TotalTokens"].(int); ok && total >= p.ollamaContextLength {
+			return fmt.Sprintf("it filled the %d-token context; if the page really holds that much text, raise OLLAMA_CONTEXT_LENGTH", p.ollamaContextLength)
+		}
+	}
+	return ""
+}
+
+// trailingLineRun counts the identical lines the text ends on, ignoring blank
+// lines, surrounding whitespace, and a different last line: a loop that is cut
+// off usually stops halfway through a line.
+func trailingLineRun(text string) int {
+	run, beforeLast, previous := 0, 0, ""
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if line == previous {
+			run++
+			beforeLast = 0
+		} else {
+			beforeLast = run
+			run, previous = 1, line
+		}
+	}
+	return max(run, beforeLast)
 }
 
 func (p *LLMProvider) ProcessImage(ctx context.Context, imageContent []byte, pageNumber int) (*OCRResult, error) {
@@ -196,7 +257,8 @@ func (p *LLMProvider) ProcessImage(ctx context.Context, imageContent []byte, pag
 	logger.Debug("Sending request to vision model")
 	var completion *llms.ContentResponse
 	var genErr error
-	loopRetried := false
+	var text string
+	canRetryLoop := p.loopRepeatPenalty > 0 && providerName == "ollama"
 	for attempt := 0; ; attempt++ {
 		completion, genErr = p.llm.GenerateContent(ctx, []llms.MessageContent{
 			{
@@ -204,12 +266,19 @@ func (p *LLMProvider) ProcessImage(ctx context.Context, imageContent []byte, pag
 				Role:  llms.ChatMessageTypeHuman,
 			},
 		}, callOpts...)
+		looped := false
 		if genErr == nil {
-			break
+			text = cleanVisionText(completion.Choices[0].Content)
+			reason := p.runawayReason(completion.Choices[0], text)
+			if reason == "" {
+				break
+			}
+			looped = true
+			genErr = fmt.Errorf("vision model output ran away: %s", reason)
 		}
 		msg := genErr.Error()
-		if !loopRetried && p.loopRepeatPenalty > 0 && providerName == "ollama" && strings.Contains(msg, "token repeat limit reached") {
-			loopRetried = true
+		if canRetryLoop && (looped || strings.Contains(msg, "token repeat limit reached")) {
+			canRetryLoop = false
 			logger.WithError(genErr).Warnf("Vision model looped on this page; retrying once with repeat penalty %g", p.loopRepeatPenalty)
 			callOpts = append(callOpts, llms.WithRepetitionPenalty(p.loopRepeatPenalty))
 			attempt-- // the loop retry does not use up a transient retry
@@ -238,11 +307,10 @@ func (p *LLMProvider) ProcessImage(ctx context.Context, imageContent []byte, pag
 		}
 	}
 
-	text := textsanitize.StripReasoning(completion.Choices[0].Content)
-	// Some vision models wrap their whole answer in a ```markdown … ``` fence;
-	// strip it so the recognized text isn't polluted with model scaffolding.
-	text = textsanitize.StripCodeFences(text)
-	if strings.TrimSpace(text) == "" {
+	if strings.EqualFold(strings.TrimSpace(text), blankPageMarker) {
+		logger.Info("Vision model reported a blank page")
+		text = ""
+	} else if strings.TrimSpace(text) == "" {
 		// Keep the page as blank rather than failing the whole document, but
 		// say why: stop_reason=length with no text usually means a thinking
 		// model spent the whole VISION_LLM_MAX_TOKENS budget on reasoning.
