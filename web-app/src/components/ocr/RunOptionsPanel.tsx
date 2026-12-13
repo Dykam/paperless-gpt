@@ -340,7 +340,7 @@ const RunOptionsPanel: React.FC<RunOptionsPanelProps> = ({
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-faint">
                 Applies to this run only — the saved template stays untouched.
-                Placeholders: {"{{ .Language }}"}, {"{{ .Content }}"}.
+                Placeholders: {"{{ .Language }}"}, {"{{ .Content }}"}, {"{{ .BlankPageMarker }}"}.
               </p>
               <div className="flex gap-2">
                 <Button

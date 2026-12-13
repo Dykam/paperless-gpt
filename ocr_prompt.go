@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"paperless-gpt/ocr"
+	"strings"
 	"text/template"
 
 	"github.com/Masterminds/sprig/v3"
@@ -13,22 +16,33 @@ import (
 // this modest. 8000 chars ≈ 2000 tokens — plenty for cross-referencing.
 const maxOCRExistingContentLen = 8000
 
+func blankPageMarker() string {
+	if marker := strings.TrimSpace(os.Getenv("OCR_BLANK_PAGE_MARKER")); marker != "" {
+		return marker
+	}
+	return ocr.DefaultBlankPageMarker
+}
+
+func ocrPromptData(existingContent string) map[string]interface{} {
+	if len(existingContent) > maxOCRExistingContentLen {
+		existingContent = existingContent[:maxOCRExistingContentLen]
+	}
+	return map[string]interface{}{
+		"Language":        getLikelyLanguage(),
+		"Content":         existingContent,
+		"BlankPageMarker": blankPageMarker(),
+	}
+}
+
 // renderOCRPrompt renders the OCR template with per-document data.
 // This follows the same pattern as getSuggestedTitle, getSuggestedTags, etc.
 // which all render their templates per-document with the document's content.
 func renderOCRPrompt(existingContent string) (string, error) {
-	if len(existingContent) > maxOCRExistingContentLen {
-		existingContent = existingContent[:maxOCRExistingContentLen]
-	}
-
 	templateMutex.RLock()
 	defer templateMutex.RUnlock()
 
 	var buf bytes.Buffer
-	err := ocrTemplate.Execute(&buf, map[string]interface{}{
-		"Language": getLikelyLanguage(),
-		"Content":  existingContent,
-	})
+	err := ocrTemplate.Execute(&buf, ocrPromptData(existingContent))
 	if err != nil {
 		return "", fmt.Errorf("error executing OCR template: %w", err)
 	}
@@ -39,20 +53,13 @@ func renderOCRPrompt(existingContent string) (string, error) {
 // Override) with the same data the saved template gets. The override never
 // touches the saved template.
 func renderOCRPromptOverride(override string, existingContent string) (string, error) {
-	if len(existingContent) > maxOCRExistingContentLen {
-		existingContent = existingContent[:maxOCRExistingContentLen]
-	}
-
 	tmpl, err := template.New("ocr_prompt_override").Funcs(sprig.FuncMap()).Parse(override)
 	if err != nil {
 		return "", fmt.Errorf("invalid prompt override: %w", err)
 	}
 
 	var buf bytes.Buffer
-	err = tmpl.Execute(&buf, map[string]interface{}{
-		"Language": getLikelyLanguage(),
-		"Content":  existingContent,
-	})
+	err = tmpl.Execute(&buf, ocrPromptData(existingContent))
 	if err != nil {
 		return "", fmt.Errorf("error executing prompt override: %w", err)
 	}

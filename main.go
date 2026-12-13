@@ -301,10 +301,7 @@ func main() {
 	// Render OCR prompt with empty Content as fallback for the provider default.
 	// Per-document rendering (with existing content) happens in ProcessDocumentOCR.
 	var promptBuffer bytes.Buffer
-	err = ocrTemplate.Execute(&promptBuffer, map[string]interface{}{
-		"Language": getLikelyLanguage(),
-		"Content":  "",
-	})
+	err = ocrTemplate.Execute(&promptBuffer, ocrPromptData(""))
 	if err != nil {
 		log.Fatalf("error executing OCR template: %v", err)
 	}
@@ -346,6 +343,8 @@ func main() {
 			log.Warnf("Invalid OLLAMA_CONTEXT_LENGTH value: %v, ignoring", err)
 		}
 	}
+
+	ollamaOcrLoopRepeatPenalty := parseOllamaOcrLoopRepeatPenalty(os.Getenv("OLLAMA_OCR_LOOP_REPEAT_PENALTY"))
 
 	var mistralImageLimit *int
 	if limitStr := os.Getenv("MISTRAL_OCR_IMAGE_LIMIT"); limitStr != "" {
@@ -392,6 +391,7 @@ func main() {
 		VisionLLMProvider:        visionLlmProvider,
 		VisionLLMModel:           visionLlmModel,
 		VisionLLMPrompt:          ocrPrompt,
+		BlankPageMarker:          blankPageMarker(),
 		AzureEndpoint:            azureDocAIEndpoint,
 		AzureAPIKey:              azureDocAIKey,
 		AzureModelID:             azureDocAIModelID,
@@ -413,6 +413,7 @@ func main() {
 		GoogleAIAPIKey:           os.Getenv("GOOGLEAI_API_KEY"),
 		GoogleAIThinkingBudget:   googleThinkingBudget,
 	}
+	ocrConfig.OllamaOcrLoopRepeatPenalty = ollamaOcrLoopRepeatPenalty
 
 	// Parse Azure timeout if set
 	if azureDocAITimeout != "" {
@@ -1119,6 +1120,20 @@ func removeSystemTags(tags []string) []string {
 }
 
 // getLikelyLanguage determines the likely language of the document content
+const defaultOllamaOcrLoopRepeatPenalty = 1.3
+
+func parseOllamaOcrLoopRepeatPenalty(value string) float64 {
+	if value == "" {
+		return defaultOllamaOcrLoopRepeatPenalty
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || parsed < 0 || math.IsInf(parsed, 0) || math.IsNaN(parsed) {
+		log.Warnf("Invalid OLLAMA_OCR_LOOP_REPEAT_PENALTY value %q, using %g", value, defaultOllamaOcrLoopRepeatPenalty)
+		return defaultOllamaOcrLoopRepeatPenalty
+	}
+	return parsed
+}
+
 func getLikelyLanguage() string {
 	likelyLanguage := os.Getenv("LLM_LANGUAGE")
 	if likelyLanguage == "" {

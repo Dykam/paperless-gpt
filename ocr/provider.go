@@ -56,6 +56,8 @@ type Config struct {
 	// Ollama OCR-specific settings
 	OllamaOcrTopK       *int
 	OllamaContextLength int
+	// Repeat penalty for the one retry of a page Ollama aborted as a token loop; 0 disables the retry.
+	OllamaOcrLoopRepeatPenalty float64
 
 	// Google Document AI settings
 	GoogleProjectID   string
@@ -66,6 +68,8 @@ type Config struct {
 	VisionLLMProvider string
 	VisionLLMModel    string
 	VisionLLMPrompt   string
+	// A page whose whole answer is this marker is stored without text; empty disables that.
+	BlankPageMarker string
 
 	// Azure Document Intelligence settings
 	AzureEndpoint            string
