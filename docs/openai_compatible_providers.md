@@ -126,6 +126,19 @@ DeepInfra, Fireworks, Atlas Cloud, Chatanywhere, 1min.ai, Docker Model Runner,
 Ollama's own `/v1` shim, and so on — follows the same three-line pattern. If a
 service documents an OpenAI-compatible base URL, it works here.
 
+## Server-specific request options
+
+`LLM_EXTRA_BODY` (metadata) and `VISION_LLM_EXTRA_BODY` (Vision LLM and OCR)
+set extra top-level fields on every request. One reasoning model can then think
+about metadata and skip it for OCR:
+
+```yaml
+LLM_EXTRA_BODY: '{"reasoning_effort": "high"}'
+VISION_LLM_EXTRA_BODY: '{"reasoning_effort": "none"}'
+```
+
+Which fields and values work depends on the server and the model.
+
 ## When to use the native Ollama provider instead
 
 For Ollama, prefer `LLM_PROVIDER=ollama` with `OLLAMA_HOST` over its

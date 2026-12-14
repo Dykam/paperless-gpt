@@ -30,6 +30,11 @@ import (
 
 const maxProviderRetryDelay = 15 * time.Minute
 
+// maxUnreachableRetries bridges a short network drop in a long document. A
+// server that stays away is left to the poll loop, because a page that keeps
+// retrying holds up all other work.
+const maxUnreachableRetries = 2
+
 // LLMProvider implements OCR using LLM vision models
 type LLMProvider struct {
 	provider    string
@@ -239,7 +244,7 @@ func (p *LLMProvider) ProcessImage(ctx context.Context, imageContent []byte, pag
 		callOpts = append(callOpts, llms.WithTopK(*p.ollamaTopK))
 	}
 
-	// Convert the image to text, retrying transient upstream errors (429/5xx)
+	// Convert the image to text, retrying transient upstream errors (409/429/5xx)
 	// so a brief provider congestion window doesn't fail the whole document.
 	// Reuses the VISION_LLM_* retry settings that already apply to suggestion LLM calls.
 	// Defaults are deliberately higher than the suggestion path's (3 retries / 30s in
@@ -261,6 +266,7 @@ func (p *LLMProvider) ProcessImage(ctx context.Context, imageContent []byte, pag
 	var genErr error
 	var text string
 	canRetryLoop := p.loopRepeatPenalty > 0 && providerName == "ollama"
+	unreachable := 0
 	for attempt := 0; ; attempt++ {
 		completion, genErr = p.llm.GenerateContent(ctx, []llms.MessageContent{
 			{
@@ -286,8 +292,11 @@ func (p *LLMProvider) ProcessImage(ctx context.Context, imageContent []byte, pag
 			attempt-- // the loop retry does not use up a transient retry
 			continue
 		}
-		transient := strings.Contains(msg, "status code: 429") || strings.Contains(msg, "status code: 5")
-		if !transient || attempt >= maxRetries {
+		transient := strings.Contains(msg, "status code: 409") || strings.Contains(msg, "status code: 429") || strings.Contains(msg, "status code: 5")
+		if strings.Contains(msg, unreachableMessage) {
+			unreachable++
+		}
+		if !transient || attempt >= maxRetries || unreachable > maxUnreachableRetries {
 			logger.WithError(genErr).Error("Failed to get response from vision model")
 			return nil, fmt.Errorf("error getting response from LLM: %w", genErr)
 		}
@@ -358,10 +367,14 @@ func createOpenAIClient(config Config) (llms.Model, error) {
 	if apiKey == "" {
 		return nil, fmt.Errorf("OpenAI API key is not set")
 	}
+	httpClient, err := OpenAIHTTPClientWithExtraBody(os.Getenv("VISION_LLM_EXTRA_BODY"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid VISION_LLM_EXTRA_BODY: %w", err)
+	}
 	return openai.New(
 		openai.WithModel(config.VisionLLMModel),
 		openai.WithToken(apiKey),
-		openai.WithHTTPClient(OpenAIHTTPClient()),
+		openai.WithHTTPClient(httpClient),
 	)
 }
 
@@ -404,8 +417,23 @@ func OpenAIHTTPClient() *http.Client {
 	// OPENROUTER_ENFORCE_ZDR: a passthrough unless enabled and the request goes
 	// to openrouter.ai; see internal/openrouterzdr. It sits below the header
 	// transport, so it covers the text LLM, the vision LLM and LLM OCR alike.
-	client.Transport.(*headerTransport).base = openrouterzdr.NewTransport(http.DefaultTransport)
+	client.Transport.(*headerTransport).base = openrouterzdr.NewTransport(&unreachableTransport{base: http.DefaultTransport})
+	client.Timeout = openAIRequestTimeout()
 	return client
+}
+
+// openAIRequestTimeout reads OPENAI_TIMEOUT_SECONDS; 0 means no timeout.
+func openAIRequestTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("OPENAI_TIMEOUT_SECONDS"))
+	if raw == "" {
+		return 0
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil {
+		log.Warnf("Invalid OPENAI_TIMEOUT_SECONDS value: %q, using no timeout", raw)
+		return 0
+	}
+	return time.Duration(max(seconds, 0)) * time.Second
 }
 
 // headerClient adds headers to every request. The headers are configured for

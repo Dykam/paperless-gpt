@@ -43,6 +43,8 @@ func TestIsServiceUnavailable(t *testing.T) {
 		{"refused, as text only", errors.New(`Post "http://ollama:11434/api/chat": dial tcp 10.0.0.1:11434: connect: connection refused`), true},
 		{"LLM 503", errors.New("error getting response from LLM: API returned unexpected status code: 503: service unavailable"), true},
 		{"LLM 429", errors.New("all retry attempts failed, last error: API returned unexpected status code: 429: rate limited"), true},
+		{"LLM 409", errors.New("all retry attempts failed, last error: API returned unexpected status code: 409: another model is loading"), true},
+		{"paperless 409", errors.New("error updating document 5: 409, conflict"), false},
 		{"paperless 502", errors.New("error fetching document 5: 502, <html>Bad Gateway</html>"), true},
 		{"paperless search 504", errors.New("error searching documents: status=504, body="), true},
 		{"Azure 503", errors.New("unexpected status code 503: busy"), true},

@@ -1296,6 +1296,9 @@ func createLLM() (llms.Model, error) {
 			}
 		}
 	}
+	if strings.ToLower(llmProvider) != "openai" && os.Getenv("LLM_EXTRA_BODY") != "" {
+		log.Warn("LLM_EXTRA_BODY only applies when LLM_PROVIDER=openai; ignoring")
+	}
 
 	switch strings.ToLower(llmProvider) {
 	case "mistral":
@@ -1318,10 +1321,15 @@ func createLLM() (llms.Model, error) {
 			return nil, fmt.Errorf("OpenAI API key is not set")
 		}
 
+		httpClient, err := createCustomHTTPClient(os.Getenv("LLM_EXTRA_BODY"))
+		if err != nil {
+			return nil, fmt.Errorf("invalid LLM_EXTRA_BODY: %w", err)
+		}
+
 		options := []openai.Option{
 			openai.WithModel(llmModel),
 			openai.WithToken(openaiAPIKey),
-			openai.WithHTTPClient(createCustomHTTPClient()),
+			openai.WithHTTPClient(httpClient),
 		}
 
 		if strings.ToLower(os.Getenv("OPENAI_API_TYPE")) == "azure" {
@@ -1404,6 +1412,10 @@ func createLLM() (llms.Model, error) {
 }
 
 func createVisionLLM() (llms.Model, error) {
+	if strings.ToLower(visionLlmProvider) != "openai" && os.Getenv("VISION_LLM_EXTRA_BODY") != "" {
+		log.Warn("VISION_LLM_EXTRA_BODY only applies when VISION_LLM_PROVIDER=openai; ignoring")
+	}
+
 	switch strings.ToLower(visionLlmProvider) {
 	case "mistral":
 		mistralApiKey := os.Getenv("MISTRAL_API_KEY")
@@ -1426,10 +1438,15 @@ func createVisionLLM() (llms.Model, error) {
 			return nil, fmt.Errorf("OpenAI API key is not set")
 		}
 
+		httpClient, err := createCustomHTTPClient(os.Getenv("VISION_LLM_EXTRA_BODY"))
+		if err != nil {
+			return nil, fmt.Errorf("invalid VISION_LLM_EXTRA_BODY: %w", err)
+		}
+
 		options := []openai.Option{
 			openai.WithModel(visionLlmModel),
 			openai.WithToken(openaiAPIKey),
-			openai.WithHTTPClient(createCustomHTTPClient()),
+			openai.WithHTTPClient(httpClient),
 		}
 
 		if strings.ToLower(os.Getenv("OPENAI_API_TYPE")) == "azure" {
@@ -1510,8 +1527,8 @@ func createVisionLLM() (llms.Model, error) {
 	}
 }
 
-func createCustomHTTPClient() *http.Client {
-	return ocr.OpenAIHTTPClient()
+func createCustomHTTPClient(extraBody string) (*http.Client, error) {
+	return ocr.OpenAIHTTPClientWithExtraBody(extraBody)
 }
 
 // ollamaRequestTimeout returns the per-request timeout for Ollama HTTP calls.

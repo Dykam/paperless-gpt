@@ -34,8 +34,10 @@ var connectionErrorFragments = []string{
 
 // Matches 429/502/503/504 in the formats the LLM, OCR and paperless-ngx
 // clients report them. A 500 is deliberately absent: the server got the
-// request and failed on it, which can be caused by the document itself.
-var unavailableStatusPattern = regexp.MustCompile(`status code:? (429|502|503|504)\b|returned status (429|502|503|504)\b|status: (429|502|503|504)\b|: (429|502|503|504), |status=(429|502|503|504)\b`)
+// request and failed on it, which can be caused by the document itself. A 409
+// counts only in langchaingo's format, where it means the LLM server is busy,
+// for example loading another model.
+var unavailableStatusPattern = regexp.MustCompile(`unexpected status code: 409\b|status code:? (429|502|503|504)\b|returned status (429|502|503|504)\b|status: (429|502|503|504)\b|: (429|502|503|504), |status=(429|502|503|504)\b`)
 
 // An EOF counts only as a broken HTTP connection (`Post "url": EOF`); a bare
 // "unexpected EOF" also comes from decoding a truncated file.
